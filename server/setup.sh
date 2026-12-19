@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Installs the whole Doves server on a fresh Ubuntu machine, in one go.
+# Usually run for you by cloud-init.yaml when the server is created.
+# Can also be run by hand as root:
+#   DOVES_DOMAIN=chat.example.com bash setup.sh
+#
+# Settings (environment variables):
+#   DOVES_DOMAIN        required, e.g. chat.example.com (its DNS must point to this server)
+#   TWILIO_ACCOUNT_SID  optional now, can be added later in /opt/doves/server/.env
+#   TWILIO_AUTH_TOKEN   optional now
+#   TWILIO_VERIFY_SID   optional now
+#   DOVES_TEST_CODE     optional, 6 digits: lets +9647000000001 sign in with this code
+set -euo pipefail
+
+: "${DOVES_DOMAIN:?Set DOVES_DOMAIN to your domain, e.g. chat.example.com}"
+REPO="https://github.com/asereroy-byte/Doves-app.git"
+DIR=/opt/doves
+
+log() { echo "==> $*"; }
+
+log "Installing Docker and tools"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y git curl openssl python3
+command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh
+
+log "Getting the Doves code"
+if [ -d "$DIR/.git" ]; then git -C "$DIR" pull --ff-only; else git clone --depth 1 "$REPO" "$DIR"; fi
+cd "$DIR/server"
+
+if [ ! -f .env ]; then
+  log "Creating .env with new random secrets"
+  TEST_NUMBERS=""
+  if [[ "${DOVES_TEST_CODE:-}" =~ ^[0-9]{6}$ ]]; then TEST_NUMBERS="+9647000000001:${DOVES_TEST_CODE}"; fi
+  umask 077
+  cat > .env <<EOF
+DOVES_DOMAIN=${DOVES_DOMAIN}
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+JWT_SECRET=$(openssl rand -hex 32)
+PHONE_HASH_SECRET=$(openssl rand -hex 32)
+TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+TWILIO_VERIFY_SID=${TWILIO_VERIFY_SID:-}
+TEST_NUMBERS=${TEST_NUMBERS}
+EOF
+fi
+set -a; . ./.env; set +a
+
+if [ ! -f synapse-data/homeserver.yaml ]; then
+  log "Creating the chat server settings for ${DOVES_DOMAIN}"
+  docker compose run --rm -e SYNAPSE_SERVER_NAME="${DOVES_DOMAIN}" -e SYNAPSE_REPORT_STATS=no synapse generate
+  python3 - "$POSTGRES_PASSWORD" "$JWT_SECRET" <<'PY'
+import re, sys
+pg, jwt = sys.argv[1], sys.argv[2]
+path = "synapse-data/homeserver.yaml"
+conf = open(path).read()
+# Drop the default SQLite "database:" block (it runs until the next top-level key).
+conf = re.sub(r"(?m)^database:\n(?:[ \t]+.*\n|\n)*", "", conf)
+extra = open("homeserver-additions.yaml").read()
+extra = extra.replace("SAME_AS_POSTGRES_PASSWORD_IN_.env", pg).replace("SAME_AS_JWT_SECRET_IN_.env", jwt)
+open(path, "w").write(conf.rstrip() + "\n\n" + extra)
+PY
+fi
+
+log "Starting Doves"
+docker compose up -d --build
+
+log "Done. In a few minutes, open https://${DOVES_DOMAIN}/auth/health in a browser."

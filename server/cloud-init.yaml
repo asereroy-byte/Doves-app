@@ -1,0 +1,20 @@
+#cloud-config
+# Paste ALL of this into the "Cloud config" / "User data" box when you create
+# the server (Hetzner, DigitalOcean, Vultr…). Change the values in quotes first.
+# The server then installs Doves by itself in about 10 minutes.
+
+write_files:
+  - path: /root/doves.env
+    permissions: "0600"
+    content: |
+      # Your domain. Its DNS A record must point to this server's IP address.
+      export DOVES_DOMAIN="chat.example.com"
+      # From Twilio. You can leave these empty and add them later.
+      export TWILIO_ACCOUNT_SID=""
+      export TWILIO_AUTH_TOKEN=""
+      export TWILIO_VERIFY_SID=""
+      # Pick any 6 digits. Lets you sign in as +964 7000000001 for testing.
+      export DOVES_TEST_CODE="135790"
+
+runcmd:
+  - bash -c 'set -a; . /root/doves.env; curl -fsSL https://raw.githubusercontent.com/asereroy-byte/Doves-app/main/server/setup.sh | bash > /var/log/doves-setup.log 2>&1'

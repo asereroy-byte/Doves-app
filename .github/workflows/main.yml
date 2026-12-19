@@ -2,6 +2,10 @@ name: Build Doves APK
 on:
   push:
     branches: [main]
+    # Server files and notes don't change the app, so they don't make a new version.
+    paths-ignore:
+      - 'server/**'
+      - '**.md'
   workflow_dispatch:
 
 permissions:

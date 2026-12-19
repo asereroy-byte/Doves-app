@@ -13,6 +13,22 @@ You need three things:
 
 ---
 
+## The easy way (about 20 minutes, all from your phone)
+
+1. **Twilio:** do Part 1 below and note the three values (AC…, Auth Token, VA…).
+2. **Domain:** buy one (Namecheap, Porkbun, Cloudflare…).
+3. **Server:** create an Ubuntu 24.04 server (2 CPU / 4 GB) at Hetzner or DigitalOcean.
+   Before you tap Create, find the **Cloud config** / **User data** box and paste
+   everything from `cloud-init.yaml`, with your domain, the Twilio values and your
+   own 6-digit test code filled in.
+4. **DNS:** in your domain's settings, add an **A record** pointing to the server's IP address.
+5. Wait about 10 minutes, then open `https://YOUR-DOMAIN/auth/health`. When it
+   shows `"ok": true`, tell Claude your domain so it switches the app over.
+
+The long way below does the same thing by hand.
+
+---
+
 ## Part 1: Twilio (sends the WhatsApp and SMS codes)
 
 1. Sign up at **twilio.com** and verify your email and phone.

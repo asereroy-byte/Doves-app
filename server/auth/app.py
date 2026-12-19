@@ -1,17 +1,20 @@
 """Doves phone sign-in service.
 
 1. The app sends a phone number:   POST /auth/phone/start  {"phone": "+9647501234567", "channel": "whatsapp"}
-2. Twilio Verify sends a code by WhatsApp (or SMS).
+2. This service makes a 6-digit code and sends it by WhatsApp (Meta WhatsApp Cloud API),
+   using an approved "authentication" message template with a Copy code button.
 3. The app sends the code back:    POST /auth/phone/check  {"phone": "...", "code": "123456"}
 4. If it is right, this service returns a short-lived token. The app logs in to
    Synapse with it ("org.matrix.login.jwt"); Synapse creates the account the first time.
 
 Phone numbers are never used as Matrix usernames: each number gets a random
-username, and only a keyed hash of the number is stored.
+username, and only keyed hashes of numbers and codes are stored.
+SMS is not connected yet: send_sms() is where an Iraqi SMS provider goes later.
 """
 
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -24,18 +27,24 @@ import jwt
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
-TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
-TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
-TWILIO_VERIFY_SID = os.environ.get("TWILIO_VERIFY_SID", "")
+log = logging.getLogger("doves-auth")
+
+WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "")
+WHATSAPP_TEMPLATE = os.environ.get("WHATSAPP_TEMPLATE") or "doves_code"
+WHATSAPP_TEMPLATE_LANG = os.environ.get("WHATSAPP_TEMPLATE_LANG") or "en_US"
+WHATSAPP_API_VERSION = os.environ.get("WHATSAPP_API_VERSION") or "v23.0"
 JWT_SECRET = os.environ["JWT_SECRET"]
 PHONE_HASH_SECRET = os.environ["PHONE_HASH_SECRET"].encode()
-# Optional: fixed test numbers that skip Twilio (for your own testing and for
+# Optional: fixed test numbers that skip WhatsApp (for your own testing and for
 # app store reviewers). Format: "+9647000000001:123456,+9647000000002:654321"
 TEST_NUMBERS = dict(
     pair.split(":", 1) for pair in os.environ.get("TEST_NUMBERS", "").split(",") if ":" in pair
 )
 DATA_DIR = os.environ.get("DATA_DIR", ".")
 
+CODE_TTL_S = 10 * 60
+MAX_CODE_TRIES = 5
 PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 CODE_RE = re.compile(r"^\d{4,10}$")
 
@@ -54,12 +63,22 @@ _db.executescript(
         at  INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS attempts_key ON attempts(key, at);
+    CREATE TABLE IF NOT EXISTS codes (
+        phone_hash TEXT PRIMARY KEY,
+        code_hash  TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        tries      INTEGER NOT NULL DEFAULT 0
+    );
     """
 )
 
 
+def keyed_hash(value: str) -> str:
+    return hmac.new(PHONE_HASH_SECRET, value.encode(), hashlib.sha256).hexdigest()
+
+
 def phone_hash(phone: str) -> str:
-    return hmac.new(PHONE_HASH_SECRET, phone.encode(), hashlib.sha256).hexdigest()
+    return keyed_hash(phone)
 
 
 def rate_limit(key: str, limit: int, window_s: int) -> None:
@@ -96,30 +115,87 @@ def localpart_for(phone: str) -> tuple[str, bool]:
                 continue
 
 
+def new_code(phone: str) -> str:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    h = phone_hash(phone)
+    with _db_lock:
+        _db.execute(
+            "INSERT OR REPLACE INTO codes (phone_hash, code_hash, expires_at, tries) VALUES (?, ?, ?, 0)",
+            (h, keyed_hash(h + ":" + code), int(time.time()) + CODE_TTL_S),
+        )
+        _db.commit()
+    return code
+
+
+def code_is_right(phone: str, code: str) -> bool:
+    h = phone_hash(phone)
+    with _db_lock:
+        row = _db.execute(
+            "SELECT code_hash, expires_at, tries FROM codes WHERE phone_hash = ?", (h,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(400, "That code has expired. Ask for a new one.")
+        code_hash, expires_at, tries = row
+        if expires_at < time.time() or tries >= MAX_CODE_TRIES:
+            _db.execute("DELETE FROM codes WHERE phone_hash = ?", (h,))
+            _db.commit()
+            raise HTTPException(400, "That code has expired. Ask for a new one.")
+        if hmac.compare_digest(code_hash, keyed_hash(h + ":" + code)):
+            _db.execute("DELETE FROM codes WHERE phone_hash = ?", (h,))
+            _db.commit()
+            return True
+        _db.execute("UPDATE codes SET tries = tries + 1 WHERE phone_hash = ?", (h,))
+        _db.commit()
+        return False
+
+
 def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def twilio_configured() -> bool:
-    return bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_VERIFY_SID)
+def whatsapp_configured() -> bool:
+    return bool(WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID)
 
 
-async def twilio(path: str, data: dict) -> dict:
-    url = f"https://verify.twilio.com/v2/Services/{TWILIO_VERIFY_SID}/{path}"
+async def send_whatsapp(phone: str, code: str) -> None:
+    url = f"https://graph.facebook.com/{WHATSAPP_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/messages"
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": phone.lstrip("+"),
+        "type": "template",
+        "template": {
+            "name": WHATSAPP_TEMPLATE,
+            "language": {"code": WHATSAPP_TEMPLATE_LANG},
+            "components": [
+                {"type": "body", "parameters": [{"type": "text", "text": code}]},
+                {
+                    "type": "button",
+                    "sub_type": "url",
+                    "index": "0",
+                    "parameters": [{"type": "text", "text": code}],
+                },
+            ],
+        },
+    }
     async with httpx.AsyncClient(timeout=15) as http:
-        res = await http.post(url, data=data, auth=(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN))
-    body = res.json() if res.headers.get("content-type", "").startswith("application/json") else {}
+        res = await http.post(url, json=payload, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
     if res.status_code >= 400:
-        # 60200 = invalid number, 60203 = too many attempts, 60205 = SMS not supported for landlines
-        code = body.get("code")
-        if code == 60200:
-            raise HTTPException(400, "That phone number doesn't look right.")
-        if code in (60202, 60203):
-            raise HTTPException(429, "Too many tries. Please wait a little and try again.")
-        if code == 20404 and path == "VerificationCheck":
-            raise HTTPException(400, "That code has expired. Ask for a new one.")
+        try:
+            err = res.json().get("error", {})
+        except ValueError:
+            err = {}
+        log.warning("WhatsApp send failed: %s %s", res.status_code, err)
+        code_ = err.get("code")
+        if code_ in (131026, 131030, 131009):
+            raise HTTPException(400, "This number isn't on WhatsApp, or it can't get messages right now.")
+        if code_ in (130429, 131048, 131056, 80007):
+            raise HTTPException(429, "Too many codes are being sent right now. Please try again soon.")
         raise HTTPException(502, "Couldn't send the code right now. Please try again.")
-    return body
+
+
+async def send_sms(phone: str, code: str) -> None:
+    # Connect an Iraqi SMS provider here later.
+    raise HTTPException(503, "SMS codes aren't available yet. Please use WhatsApp.")
 
 
 class StartBody(BaseModel):
@@ -134,7 +210,7 @@ class CheckBody(BaseModel):
 
 @app.get("/auth/health")
 def health():
-    return {"ok": True, "twilio": twilio_configured()}
+    return {"ok": True, "whatsapp": whatsapp_configured(), "sms": False}
 
 
 @app.post("/auth/phone/start")
@@ -149,9 +225,11 @@ async def start(body: StartBody, request: Request):
     rate_limit("start:" + phone_hash(phone), 5, 3600)
     if phone in TEST_NUMBERS:
         return {"ok": True, "channel": body.channel}
-    if not twilio_configured():
+    if body.channel == "sms":
+        await send_sms(phone, "")
+    if not whatsapp_configured():
         raise HTTPException(503, "Phone sign-in isn't set up on this server yet.")
-    await twilio("Verifications", {"To": phone, "Channel": body.channel})
+    await send_whatsapp(phone, new_code(phone))
     return {"ok": True, "channel": body.channel}
 
 
@@ -167,10 +245,7 @@ async def check(body: CheckBody, request: Request):
     if phone in TEST_NUMBERS:
         approved = hmac.compare_digest(code, TEST_NUMBERS[phone])
     else:
-        if not twilio_configured():
-            raise HTTPException(503, "Phone sign-in isn't set up on this server yet.")
-        result = await twilio("VerificationCheck", {"To": phone, "Code": code})
-        approved = result.get("status") == "approved"
+        approved = code_is_right(phone, code)
     if not approved:
         raise HTTPException(400, "Wrong code. Check it and try again.")
 

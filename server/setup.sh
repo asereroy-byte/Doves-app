@@ -6,9 +6,8 @@
 #
 # Settings (environment variables):
 #   DOVES_DOMAIN        required, e.g. chat.example.com (its DNS must point to this server)
-#   TWILIO_ACCOUNT_SID  optional now, can be added later in /opt/doves/server/.env
-#   TWILIO_AUTH_TOKEN   optional now
-#   TWILIO_VERIFY_SID   optional now
+#   WHATSAPP_TOKEN            optional now, can be added later in /opt/doves/server/.env
+#   WHATSAPP_PHONE_NUMBER_ID  optional now
 #   DOVES_TEST_CODE     optional, 6 digits: lets +9647000000001 sign in with this code
 set -euo pipefail
 
@@ -38,9 +37,10 @@ DOVES_DOMAIN=${DOVES_DOMAIN}
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 JWT_SECRET=$(openssl rand -hex 32)
 PHONE_HASH_SECRET=$(openssl rand -hex 32)
-TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
-TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
-TWILIO_VERIFY_SID=${TWILIO_VERIFY_SID:-}
+WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
+WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+WHATSAPP_TEMPLATE=doves_code
+WHATSAPP_TEMPLATE_LANG=en_US
 TEST_NUMBERS=${TEST_NUMBERS}
 EOF
 fi

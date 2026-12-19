@@ -1,0 +1,32 @@
+name: Build Doves APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip the app
+        run: unzip -o "$(ls Doves-flutter-app*.zip | head -1)" -d app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build
+        working-directory: app
+        run: |
+          flutter create . --platforms=android --org app.doves --project-name doves
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
+          sed -i 's/android:label="[^"]*"/android:label="Doves"/' $M
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Doves-android-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk

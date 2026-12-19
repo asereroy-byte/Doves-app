@@ -3,6 +3,7 @@ import 'package:matrix/matrix.dart';
 
 import '../main.dart';
 import '../services/updater.dart';
+import 'phone_login_screen.dart';
 import 'chat_list_screen.dart';
 import 'contacts_screen.dart';
 import 'profile_screen.dart';
@@ -22,7 +23,41 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => Updater.check(context));
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (PendingProfile.askName) {
+        PendingProfile.askName = false;
+        await _askName();
+      }
+      if (mounted) Updater.check(context);
+    });
+  }
+
+  /// New phone accounts get a random username, so ask what to show people.
+  Future<void> _askName() async {
+    final client = AppScope.of(context).client;
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Welcome to Doves'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(labelText: 'Your name'),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Continue')),
+        ],
+      ),
+    );
+    final n = name?.trim() ?? '';
+    if (n.isEmpty || client.userID == null) return;
+    try {
+      await client.setProfileField(client.userID!, 'displayname', {'displayname': n});
+    } catch (_) {}
   }
 
   @override

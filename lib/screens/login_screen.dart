@@ -35,6 +35,8 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await _client.checkHomeserver(Uri.parse(_server.text.trim()));
       await action();
+      // Opened from the phone screen: go back to the root, which is now the home screen.
+      if (mounted && _client.isLogged()) Navigator.of(context).popUntil((r) => r.isFirst);
     } on MatrixException catch (e) {
       setState(() => _error = e.errorMessage);
     } catch (_) {

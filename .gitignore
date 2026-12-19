@@ -8,3 +8,5 @@ build/
 pubspec.lock
 *.keystore
 *.jks
+server/.env
+server/*-data/

@@ -5,17 +5,23 @@ database:
   name: psycopg2
   args:
     user: synapse
-    password: CHANGE_ME_STRONG_PASSWORD
+    password: SAME_AS_POSTGRES_PASSWORD_IN_.env
     database: synapse
     host: postgres
     cp_min: 5
     cp_max: 10
 
-# Let people create accounts from the app.
-enable_registration: true
-# TESTING ONLY: no phone or email check. Before launch, add phone
-# verification (SMS) to stop spam accounts.
-enable_registration_without_verification: true
+# Accounts are created by phone sign-in (WhatsApp/SMS code), not by open sign-up.
+enable_registration: false
+
+# Phone sign-in: the Doves sign-in service gives the app a token after the
+# WhatsApp/SMS code is checked, and Synapse logs the person in with it
+# (creating the account the first time).
+jwt_config:
+  enabled: true
+  secret: "SAME_AS_JWT_SECRET_IN_.env"
+  algorithm: "HS256"
+  issuer: "doves-auth"
 
 # Biggest file the server accepts (= the Premium limit).
 # The app enforces 1 GB for free users and 4 GB for Premium.

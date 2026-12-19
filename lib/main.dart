@@ -6,7 +6,7 @@ import 'package:sqflite/sqflite.dart' as sqflite;
 import 'config.dart';
 import 'premium.dart';
 import 'screens/home_screen.dart';
-import 'screens/login_screen.dart';
+import 'screens/phone_login_screen.dart';
 import 'screens/welcome_screen.dart';
 import 'settings_store.dart';
 import 'theme.dart';
@@ -75,7 +75,7 @@ class DovesApp extends StatelessWidget {
             : StreamBuilder<LoginState>(
                 stream: scope.client.onLoginStateChanged.stream,
                 builder: (context, _) =>
-                    scope.client.isLogged() ? const HomeScreen() : const LoginScreen(),
+                    scope.client.isLogged() ? const HomeScreen() : const PhoneLoginScreen(),
               ),
       ),
     );

@@ -1,0 +1,29 @@
+# Paste these settings into synapse-data/homeserver.yaml
+# (replace the existing "database:" section).
+
+database:
+  name: psycopg2
+  args:
+    user: synapse
+    password: CHANGE_ME_STRONG_PASSWORD
+    database: synapse
+    host: postgres
+    cp_min: 5
+    cp_max: 10
+
+# Let people create accounts from the app.
+enable_registration: true
+# TESTING ONLY: no phone or email check. Before launch, add phone
+# verification (SMS) to stop spam accounts.
+enable_registration_without_verification: true
+
+# Biggest file the server accepts (= the Premium limit).
+# The app enforces 1 GB for free users and 4 GB for Premium.
+max_upload_size: 4G
+
+# Keep storage costs down: remove cached media from other servers after 30 days.
+media_retention:
+  remote_media_lifetime: 30d
+
+# Only your users on your server (no linking with other Matrix servers).
+federation_domain_whitelist: []

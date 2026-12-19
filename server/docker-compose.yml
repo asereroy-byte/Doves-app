@@ -1,0 +1,24 @@
+# Chat server for Doves: Synapse (Matrix server) + PostgreSQL database.
+# See server/README.md for the setup steps.
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: CHANGE_ME_STRONG_PASSWORD
+      POSTGRES_DB: synapse
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./postgres-data:/var/lib/postgresql/data
+
+  synapse:
+    image: matrixdotorg/synapse:latest
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    volumes:
+      - ./synapse-data:/data
+    ports:
+      # Put a reverse proxy with HTTPS (for example Caddy) in front of this.
+      - "127.0.0.1:8008:8008"

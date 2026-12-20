@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
@@ -44,7 +45,9 @@ jobs:
           fi
 
       - name: Build
+        shell: bash
         run: |
+          exec > >(tee build.log) 2>&1
           flutter create . --platforms=android --org app.doves --project-name doves
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
@@ -55,6 +58,24 @@ jobs:
           dart run flutter_launcher_icons
           flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk Doves-1.0.${{ github.run_number }}.apk
+
+      # If the build fails, post the end of the log as an issue, so problems can be read and fixed.
+      - name: Report build failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Build #${{ github.run_number }} failed. Errors:"
+            echo '```'
+            grep -n -E "error|Error|ERROR|What went wrong|FAILURE|Exception" build.log | grep -v -i "warning" | head -80 || true
+            echo '```'
+            echo "Last lines:"
+            echo '```'
+            tail -n 60 build.log
+            echo '```'
+          } > report.md
+          gh issue create --title "Build #${{ github.run_number }} failed" --body-file report.md
 
       - uses: actions/upload-artifact@v6
         with:

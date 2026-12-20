@@ -49,6 +49,8 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
           sed -i 's/android:label="[^"]*"/android:label="Doves"/' $M
+          # Firebase needs Android 7.0 (API 24) or newer.
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = maxOf(flutter.minSdkVersion, 24)/' android/app/build.gradle.kts
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}

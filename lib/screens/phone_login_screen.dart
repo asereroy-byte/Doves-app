@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:matrix/matrix.dart' show Client;
 
 import '../config.dart';
+import '../firebase_config.dart';
 import '../main.dart';
 import '../services/updater.dart';
 import '../widgets/common.dart';
@@ -56,6 +59,77 @@ class PhoneAuthApi {
     final data = await _post('/auth/phone/check', {'phone': phone, 'code': code});
     return (token: data['token'] as String, newUser: data['new_user'] == true);
   }
+
+  /// After Firebase has checked the SMS code: swap Firebase's proof for a Doves sign-in token.
+  Future<({String token, bool newUser})> exchangeFirebase(String idToken) async {
+    final data = await _post('/auth/firebase', {'id_token': idToken});
+    return (token: data['token'] as String, newUser: data['new_user'] == true);
+  }
+}
+
+/// Firebase SMS errors in plain words.
+String firebaseErrorText(FirebaseAuthException e) {
+  switch (e.code) {
+    case 'invalid-phone-number':
+      return "That phone number doesn't look right.";
+    case 'invalid-verification-code':
+      return 'Wrong code. Check it and try again.';
+    case 'session-expired':
+    case 'code-expired':
+      return 'That code has expired. Ask for a new one.';
+    case 'too-many-requests':
+    case 'quota-exceeded':
+      return 'Too many tries. Please wait a little and try again.';
+    case 'network-request-failed':
+      return "Couldn't connect. Check your internet and try again.";
+    default:
+      return "Couldn't send the code right now. Please try again.";
+  }
+}
+
+/// Last step for every sign-in method: log in to the chat server with a Doves token.
+Future<void> finishDovesSignIn(Client client, ({String token, bool newUser}) result) async {
+  PendingProfile.askName = result.newUser;
+  await client.checkHomeserver(Uri.parse(AppConfig.defaultHomeserver));
+  await client.login(
+    'org.matrix.login.jwt',
+    token: result.token,
+    initialDeviceDisplayName: 'Doves Android',
+  );
+}
+
+/// Firebase SMS sign-in, shared by the phone and code screens.
+class FirebaseSms {
+  /// Sends the SMS. Calls exactly one of: onCodeSent, onAutoVerified (Android read the SMS
+  /// by itself), or onError.
+  static Future<void> send({
+    required String phone,
+    int? resendToken,
+    required void Function(String verificationId, int? resendToken) onCodeSent,
+    required void Function(PhoneAuthCredential credential) onAutoVerified,
+    required void Function(String message) onError,
+  }) {
+    return FirebaseAuth.instance.verifyPhoneNumber(
+      phoneNumber: phone,
+      forceResendingToken: resendToken,
+      timeout: const Duration(seconds: 60),
+      verificationCompleted: onAutoVerified,
+      verificationFailed: (e) => onError(firebaseErrorText(e)),
+      codeSent: onCodeSent,
+      codeAutoRetrievalTimeout: (_) {},
+    );
+  }
+
+  /// Signs in to Firebase with the code, then to Doves.
+  static Future<void> complete(Client client, PhoneAuthCredential credential) async {
+    final cred = await FirebaseAuth.instance.signInWithCredential(credential);
+    final idToken = await cred.user?.getIdToken(true);
+    if (idToken == null) throw _AuthError("Couldn't sign in. Please try again.");
+    final result = await PhoneAuthApi(AppConfig.defaultHomeserver).exchangeFirebase(idToken);
+    await finishDovesSignIn(client, result);
+    // Doves keeps its own session; Firebase is only used to check the code.
+    await FirebaseAuth.instance.signOut();
+  }
 }
 
 /// Step 1: phone number.
@@ -80,6 +154,9 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
 
   bool get _onMatrixOrg => Uri.tryParse(AppConfig.defaultHomeserver)?.host == 'matrix.org';
 
+  /// With Firebase set up, SMS is the main way to get a code.
+  bool get _smsFirst => FirebaseConfig.ready;
+
   /// "+964" + "0750 123 4567" -> "+9647501234567"
   String? _fullNumber() {
     final cc = _country.text.replaceAll(RegExp(r'[^\d]'), '');
@@ -101,6 +178,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       _busy = true;
       _error = null;
     });
+    if (channel == 'sms' && FirebaseConfig.ready) return _sendFirebase(phone);
     try {
       await PhoneAuthApi(AppConfig.defaultHomeserver).sendCode(phone, channel);
       if (!mounted) return;
@@ -112,6 +190,53 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
       if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sendFirebase(String phone) async {
+    final client = AppScope.of(context).client;
+    final navigator = Navigator.of(context);
+    try {
+      await FirebaseSms.send(
+        phone: phone,
+        onCodeSent: (verificationId, resendToken) {
+          if (!mounted) return;
+          setState(() => _busy = false);
+          navigator.push(MaterialPageRoute(
+            builder: (_) => CodeScreen(
+              phone: phone,
+              channel: 'sms',
+              verificationId: verificationId,
+              resendToken: resendToken,
+            ),
+          ));
+        },
+        onAutoVerified: (credential) async {
+          try {
+            await FirebaseSms.complete(client, credential);
+            navigator.popUntil((r) => r.isFirst);
+          } on _AuthError catch (e) {
+            if (mounted) setState(() => _error = e.message);
+          } catch (_) {
+            // The code screen (if open) still lets the person type the code.
+          }
+        },
+        onError: (message) {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _error = message;
+            });
+          }
+        },
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = "Couldn't send the code right now. Please try again.";
+        });
+      }
     }
   }
 
@@ -148,7 +273,7 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
                     keyboardType: TextInputType.phone,
                     autofillHints: const [AutofillHints.telephoneNumber],
                     decoration: const InputDecoration(labelText: 'Phone number', hintText: '0750 123 4567'),
-                    onSubmitted: (_) => _send('whatsapp'),
+                    onSubmitted: (_) => _send(_smsFirst ? 'sms' : 'whatsapp'),
                   ),
                 ),
               ]),
@@ -159,16 +284,16 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
                   child: Text(_error!, style: TextStyle(color: cs.error)),
                 ),
               FilledButton.icon(
-                onPressed: _busy ? null : () => _send('whatsapp'),
+                onPressed: _busy ? null : () => _send(_smsFirst ? 'sms' : 'whatsapp'),
                 icon: _busy
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.chat_rounded),
-                label: const Text('Send code by WhatsApp'),
+                    : Icon(_smsFirst ? Icons.sms_rounded : Icons.chat_rounded),
+                label: Text(_smsFirst ? 'Send code by SMS' : 'Send code by WhatsApp'),
               ),
               const SizedBox(height: 6),
               TextButton(
-                onPressed: _busy ? null : () => _send('sms'),
-                child: const Text('No WhatsApp? Send code by SMS'),
+                onPressed: _busy ? null : () => _send(_smsFirst ? 'whatsapp' : 'sms'),
+                child: Text(_smsFirst ? 'Send code by WhatsApp instead' : 'No WhatsApp? Send code by SMS'),
               ),
               const SizedBox(height: 20),
               Text(
@@ -208,9 +333,19 @@ class _PhoneLoginScreenState extends State<PhoneLoginScreen> {
 
 /// Step 2: the code from WhatsApp / SMS.
 class CodeScreen extends StatefulWidget {
-  const CodeScreen({super.key, required this.phone, required this.channel});
+  const CodeScreen({
+    super.key,
+    required this.phone,
+    required this.channel,
+    this.verificationId,
+    this.resendToken,
+  });
   final String phone;
   final String channel;
+
+  /// Set when Firebase sent the SMS.
+  final String? verificationId;
+  final int? resendToken;
 
   @override
   State<CodeScreen> createState() => _CodeScreenState();
@@ -222,6 +357,9 @@ class _CodeScreenState extends State<CodeScreen> {
   String? _error;
   int _wait = 60;
   Timer? _timer;
+  late String _channel = widget.channel;
+  late String? _verificationId = widget.verificationId;
+  late int? _resendToken = widget.resendToken;
 
   @override
   void initState() {
@@ -258,15 +396,19 @@ class _CodeScreenState extends State<CodeScreen> {
     final client = AppScope.of(context).client;
     final navigator = Navigator.of(context);
     try {
-      final result = await PhoneAuthApi(AppConfig.defaultHomeserver).checkCode(widget.phone, code);
-      PendingProfile.askName = result.newUser;
-      await client.checkHomeserver(Uri.parse(AppConfig.defaultHomeserver));
-      await client.login(
-        'org.matrix.login.jwt',
-        token: result.token,
-        initialDeviceDisplayName: 'Doves Android',
-      );
+      final verificationId = _verificationId;
+      if (verificationId != null) {
+        await FirebaseSms.complete(
+          client,
+          PhoneAuthProvider.credential(verificationId: verificationId, smsCode: code),
+        );
+      } else {
+        final result = await PhoneAuthApi(AppConfig.defaultHomeserver).checkCode(widget.phone, code);
+        await finishDovesSignIn(client, result);
+      }
       navigator.popUntil((r) => r.isFirst);
+    } on FirebaseAuthException catch (e) {
+      if (mounted) setState(() => _error = firebaseErrorText(e));
     } on _AuthError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
@@ -278,8 +420,41 @@ class _CodeScreenState extends State<CodeScreen> {
 
   Future<void> _resend(String channel) async {
     setState(() => _error = null);
+    if (channel == 'sms' && FirebaseConfig.ready) {
+      final client = AppScope.of(context).client;
+      final navigator = Navigator.of(context);
+      await FirebaseSms.send(
+        phone: widget.phone,
+        resendToken: _resendToken,
+        onCodeSent: (verificationId, resendToken) {
+          if (!mounted) return;
+          setState(() {
+            _channel = 'sms';
+            _verificationId = verificationId;
+            _resendToken = resendToken;
+          });
+          _startTimer();
+          showSnack(context, 'Code sent by SMS.');
+        },
+        onAutoVerified: (credential) async {
+          try {
+            await FirebaseSms.complete(client, credential);
+            navigator.popUntil((r) => r.isFirst);
+          } catch (_) {}
+        },
+        onError: (message) {
+          if (mounted) setState(() => _error = message);
+        },
+      );
+      return;
+    }
     try {
       await PhoneAuthApi(AppConfig.defaultHomeserver).sendCode(widget.phone, channel);
+      if (!mounted) return;
+      setState(() {
+        _channel = channel;
+        _verificationId = null;
+      });
       _startTimer();
       if (mounted) showSnack(context, channel == 'sms' ? 'Code sent by SMS.' : 'Code sent by WhatsApp.');
     } on _AuthError catch (e) {
@@ -290,7 +465,7 @@ class _CodeScreenState extends State<CodeScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final via = widget.channel == 'sms' ? 'SMS' : 'WhatsApp';
+    final via = _channel == 'sms' ? 'SMS' : 'WhatsApp';
     return Scaffold(
       appBar: AppBar(),
       body: SafeArea(

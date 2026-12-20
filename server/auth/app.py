@@ -9,7 +9,8 @@
 
 Phone numbers are never used as Matrix usernames: each number gets a random
 username, and only keyed hashes of numbers and codes are stored.
-SMS is not connected yet: send_sms() is where an Iraqi SMS provider goes later.
+SMS codes are sent by Firebase from the app; the app then sends Firebase's
+proof to POST /auth/firebase. send_sms() is where an Iraqi SMS provider could go later.
 """
 
 import hashlib
@@ -42,6 +43,13 @@ TEST_NUMBERS = dict(
     pair.split(":", 1) for pair in os.environ.get("TEST_NUMBERS", "").split(",") if ":" in pair
 )
 DATA_DIR = os.environ.get("DATA_DIR", ".")
+# Firebase sends SMS codes from the app. Put your Firebase project ID here to accept them.
+FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "")
+_firebase_keys = jwt.PyJWKClient(
+    "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
+    cache_keys=True,
+    lifespan=3600,
+)
 
 CODE_TTL_S = 10 * 60
 MAX_CODE_TRIES = 5
@@ -208,9 +216,51 @@ class CheckBody(BaseModel):
     code: str
 
 
+class FirebaseBody(BaseModel):
+    id_token: str
+
+
+def doves_token(phone: str) -> dict:
+    """Give the app a 2-minute token that Synapse accepts for this phone's account."""
+    localpart, is_new = localpart_for(phone)
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": localpart, "iss": "doves-auth", "iat": now, "exp": now + 120},
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    return {"token": token, "new_user": is_new}
+
+
+@app.post("/auth/firebase")
+def firebase_sign_in(body: FirebaseBody, request: Request):
+    """The app signed in to Firebase with an SMS code; check Firebase's proof (ID token)."""
+    if not FIREBASE_PROJECT_ID:
+        raise HTTPException(503, "SMS sign-in isn't set up on this server yet.")
+    rate_limit("ip:" + client_ip(request), 30, 3600)
+    try:
+        key = _firebase_keys.get_signing_key_from_jwt(body.id_token)
+        claims = jwt.decode(
+            body.id_token,
+            key.key,
+            algorithms=["RS256"],
+            audience=FIREBASE_PROJECT_ID,
+            issuer=f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}",
+            options={"require": ["exp", "iat", "sub"]},
+            leeway=60,
+        )
+    except Exception:
+        raise HTTPException(401, "Couldn't sign in. Please try again.")
+    phone = claims.get("phone_number") or ""
+    signed_in_by = (claims.get("firebase") or {}).get("sign_in_provider")
+    if signed_in_by != "phone" or not PHONE_RE.match(phone):
+        raise HTTPException(401, "Couldn't sign in. Please try again.")
+    return doves_token(phone)
+
+
 @app.get("/auth/health")
 def health():
-    return {"ok": True, "whatsapp": whatsapp_configured(), "sms": False}
+    return {"ok": True, "whatsapp": whatsapp_configured(), "firebase_sms": bool(FIREBASE_PROJECT_ID)}
 
 
 @app.post("/auth/phone/start")
@@ -248,12 +298,4 @@ async def check(body: CheckBody, request: Request):
         approved = code_is_right(phone, code)
     if not approved:
         raise HTTPException(400, "Wrong code. Check it and try again.")
-
-    localpart, is_new = localpart_for(phone)
-    now = int(time.time())
-    token = jwt.encode(
-        {"sub": localpart, "iss": "doves-auth", "iat": now, "exp": now + 120},
-        JWT_SECRET,
-        algorithm="HS256",
-    )
-    return {"token": token, "new_user": is_new}
+    return doves_token(phone)

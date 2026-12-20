@@ -6,6 +6,7 @@
 #
 # Settings (environment variables):
 #   DOVES_DOMAIN        required, e.g. chat.example.com (its DNS must point to this server)
+#   FIREBASE_PROJECT_ID       your Firebase project ID (for SMS codes)
 #   WHATSAPP_TOKEN            optional now, can be added later in /opt/doves/server/.env
 #   WHATSAPP_PHONE_NUMBER_ID  optional now
 #   DOVES_TEST_CODE     optional, 6 digits: lets +9647000000001 sign in with this code
@@ -37,6 +38,7 @@ DOVES_DOMAIN=${DOVES_DOMAIN}
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 JWT_SECRET=$(openssl rand -hex 32)
 PHONE_HASH_SECRET=$(openssl rand -hex 32)
+FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
 WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
 WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
 WHATSAPP_TEMPLATE=doves_code

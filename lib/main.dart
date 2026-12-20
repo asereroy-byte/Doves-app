@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sqflite;
 
 import 'config.dart';
+import 'firebase_config.dart';
 import 'premium.dart';
 import 'screens/home_screen.dart';
 import 'screens/phone_login_screen.dart';
@@ -15,6 +16,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final settings = await SettingsStore.load();
+  await FirebaseConfig.init();
 
   // Local database: chats open instantly and work offline.
   final dbPath = p.join(await sqflite.getDatabasesPath(), 'doves.sqlite');

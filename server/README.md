@@ -1,6 +1,6 @@
 # Doves server setup
 
-This turns on **phone sign-in with a WhatsApp code** and moves
+This turns on **phone sign-in with an SMS code** (Firebase), optionally WhatsApp codes (Meta), and moves
 Doves off the matrix.org test server onto your own server.
 
 You need three things:
@@ -9,17 +9,17 @@ You need three things:
 |---|---|---|
 | A server (VPS): 2 CPU, 4 GB RAM, Ubuntu 24.04 | Hetzner, DigitalOcean, Contabo… | about $5–10 / month |
 | A domain, e.g. `doves.chat` | Namecheap, Cloudflare, Porkbun… | about $10 / year |
-| A Meta WhatsApp Business account | developers.facebook.com | a small fee per code sent |
+| A Firebase project on the Blaze plan | console.firebase.google.com | a small fee per SMS |
 
 ---
 
 ## The easy way (about 20 minutes, all from your phone)
 
-1. **WhatsApp:** do Part 1 below and note the two values (Phone number ID and access token).
+1. **Firebase:** do Part 1 below and send Claude the 4 app values.
 2. **Domain:** buy one (Namecheap, Porkbun, Cloudflare…).
 3. **Server:** create an Ubuntu 24.04 server (2 CPU / 4 GB) at Hetzner or DigitalOcean.
    Before you tap Create, find the **Cloud config** / **User data** box and paste
-   everything from `cloud-init.yaml`, with your domain, the WhatsApp values and your
+   everything from `cloud-init.yaml`, with your domain, your Firebase project ID and your
    own 6-digit test code filled in.
 4. **DNS:** in your domain's settings, add an **A record** pointing to the server's IP address.
 5. Wait about 10 minutes, then open `https://YOUR-DOMAIN/auth/health`. When it
@@ -29,7 +29,31 @@ The long way below does the same thing by hand.
 
 ---
 
-## Part 1: WhatsApp (sends the codes)
+## Part 1: Firebase (sends the SMS codes)
+
+1. Open **console.firebase.google.com** and sign in with your Google account.
+2. **Create a project** named **Doves**. You can turn Google Analytics off.
+3. **Add an Android app** (the Android icon):
+   - Package name: **app.doves.doves**
+   - App nickname: Doves
+   - SHA-1: `AD:AF:DB:2C:03:F9:37:A4:4D:B4:8D:08:E3:6B:02:25:D2:F1:CC:03`
+   - Tap Register. Skip the download and the next steps.
+4. Open **Project settings → Your apps → Doves** and tap **Add fingerprint**. Add the SHA-256:
+   `F2:04:19:5F:BE:DE:0A:1E:E1:F0:C1:77:D6:EA:B1:A6:71:17:9F:CE:EB:FA:7C:DE:40:0A:13:F7:DB:15:95:1C`
+   (Both fingerprints belong to the Doves signing key. They let only your app ask for codes.)
+5. **Authentication → Get started → Sign-in method → Phone → Enable → Save.**
+6. **Upgrade to the Blaze plan** (bottom left). It needs a card. Firebase requires it for SMS.
+   Set a **budget alert**, e.g. $10, in Google Cloud Billing so you're warned early.
+7. **Authentication → Settings → SMS region policy → Allow** only **Iraq** (and any other
+   countries you need). This blocks SMS fraud to expensive countries.
+8. Send Claude these 4 values from **Project settings → General → Your apps → Doves**
+   (they're not secret, every app that uses Firebase contains them):
+   **Web API key** (on the General tab, called "API key" or "Web API Key"),
+   **App ID** (starts with `1:`), **Project number** (Sender ID), and **Project ID**.
+9. Optional for testing without paying per SMS: **Authentication → Sign-in method → Phone →
+   Phone numbers for testing**, add e.g. `+964 750 000 0000` with code `123456`.
+
+## Part 1b (optional, later): WhatsApp codes through Meta
 
 You need a Facebook account. A phone number that is **not** already on WhatsApp
 (a new SIM works) becomes the number Doves sends codes from.
@@ -86,7 +110,8 @@ You need a Facebook account. A phone number that is **not** already on WhatsApp
    ```
 
 5. Edit `.env` (`nano .env`): fill in your domain, the three random secrets
-   (POSTGRES_PASSWORD, JWT_SECRET, PHONE_HASH_SECRET), and the two WhatsApp values.
+   (POSTGRES_PASSWORD, JWT_SECRET, PHONE_HASH_SECRET), your FIREBASE_PROJECT_ID, and the
+   WhatsApp values if you set them up.
    Press Ctrl+O, Enter, Ctrl+X to save.
 
 6. Create the chat server's settings (put your domain in place of `chat.example.com`):
@@ -110,7 +135,7 @@ You need a Facebook account. A phone number that is **not** already on WhatsApp
 
 9. Check it works. Open these in your phone's browser:
    - `https://YOUR-DOMAIN/_matrix/client/versions` should show some JSON text.
-   - `https://YOUR-DOMAIN/auth/health` should show `"whatsapp": true`.
+   - `https://YOUR-DOMAIN/auth/health` should show `"firebase_sms": true`.
 
 ## Part 3: Point the app at your server
 

@@ -9,7 +9,9 @@ write_files:
     content: |
       # Your domain. Its DNS A record must point to this server's IP address.
       export DOVES_DOMAIN="chat.example.com"
-      # From Meta (WhatsApp > API Setup). You can leave these empty and add them later.
+      # Your Firebase project ID (Firebase > Project settings). Sends the SMS codes.
+      export FIREBASE_PROJECT_ID=""
+      # Optional, for WhatsApp codes later (Meta). Leave empty for now.
       export WHATSAPP_TOKEN=""
       export WHATSAPP_PHONE_NUMBER_ID=""
       # Pick any 6 digits. Lets you sign in as +964 7000000001 for testing.

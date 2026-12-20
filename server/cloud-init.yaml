@@ -9,7 +9,9 @@ write_files:
     content: |
       # Your domain. Its DNS A record must point to this server's IP address.
       export DOVES_DOMAIN="chat.example.com"
-      # Your Firebase project ID (Firebase > Project settings). Sends the SMS codes.
+      # Your OTPIQ API key (app.otpiq.com). Sends the WhatsApp/SMS codes.
+      export OTPIQ_API_KEY=""
+      # Optional, leave empty.
       export FIREBASE_PROJECT_ID=""
       # Optional, for WhatsApp codes later (Meta). Leave empty for now.
       export WHATSAPP_TOKEN=""

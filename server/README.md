@@ -1,6 +1,6 @@
 # Doves server setup
 
-This turns on **phone sign-in with an SMS code** (Firebase), optionally WhatsApp codes (Meta), and moves
+This turns on **phone sign-in with a WhatsApp or SMS code** (through OTPIQ, an Iraqi service), and moves
 Doves off the matrix.org test server onto your own server.
 
 You need three things:
@@ -9,17 +9,17 @@ You need three things:
 |---|---|---|
 | A server (VPS): 2 CPU, 4 GB RAM, Ubuntu 24.04 | Hetzner, DigitalOcean, Contabo… | about $5–10 / month |
 | A domain, e.g. `doves.chat` | Namecheap, Cloudflare, Porkbun… | about $10 / year |
-| A Firebase project on the Blaze plan | console.firebase.google.com | a small fee per SMS |
+| An OTPIQ account with credit | app.otpiq.com | about 80 IQD per SMS |
 
 ---
 
 ## The easy way (about 20 minutes, all from your phone)
 
-1. **Firebase:** do Part 1 below and send Claude the 4 app values.
+1. **OTPIQ:** do Part 1 below and copy your API key.
 2. **Domain:** buy one (Namecheap, Porkbun, Cloudflare…).
 3. **Server:** create an Ubuntu 24.04 server (2 CPU / 4 GB) at Hetzner or DigitalOcean.
    Before you tap Create, find the **Cloud config** / **User data** box and paste
-   everything from `cloud-init.yaml`, with your domain, your Firebase project ID and your
+   everything from `cloud-init.yaml`, with your domain, your OTPIQ API key and your
    own 6-digit test code filled in.
 4. **DNS:** in your domain's settings, add an **A record** pointing to the server's IP address.
 5. Wait about 10 minutes, then open `https://YOUR-DOMAIN/auth/health`. When it
@@ -29,7 +29,19 @@ The long way below does the same thing by hand.
 
 ---
 
-## Part 1: Firebase (sends the SMS codes)
+## Part 1: OTPIQ (sends the WhatsApp and SMS codes)
+
+1. Sign up at **app.otpiq.com** and create a project named **Doves**.
+2. Add credit (see their payment options).
+3. Create an **API key** and copy it. Keep it secret, like a password: it goes only into
+   the server box (`OTPIQ_API_KEY`), never into chats or the app.
+4. Optional: ask OTPIQ for a **sender ID** named `Doves`, so SMS show "Doves" as the sender.
+   When it's approved, put it in `.env` as `OTPIQ_SENDER_ID=Doves`.
+
+Codes go by **WhatsApp first and fall back to SMS** automatically. The app's
+"Send code by SMS" link sends SMS only.
+
+## Part 1c (optional, not available from Iraq): Firebase SMS
 
 1. Open **console.firebase.google.com** and sign in with your Google account.
 2. **Create a project** named **Doves**. You can turn Google Analytics off.
@@ -110,8 +122,7 @@ You need a Facebook account. A phone number that is **not** already on WhatsApp
    ```
 
 5. Edit `.env` (`nano .env`): fill in your domain, the three random secrets
-   (POSTGRES_PASSWORD, JWT_SECRET, PHONE_HASH_SECRET), your FIREBASE_PROJECT_ID, and the
-   WhatsApp values if you set them up.
+   (POSTGRES_PASSWORD, JWT_SECRET, PHONE_HASH_SECRET) and your OTPIQ_API_KEY.
    Press Ctrl+O, Enter, Ctrl+X to save.
 
 6. Create the chat server's settings (put your domain in place of `chat.example.com`):
@@ -135,7 +146,7 @@ You need a Facebook account. A phone number that is **not** already on WhatsApp
 
 9. Check it works. Open these in your phone's browser:
    - `https://YOUR-DOMAIN/_matrix/client/versions` should show some JSON text.
-   - `https://YOUR-DOMAIN/auth/health` should show `"firebase_sms": true`.
+   - `https://YOUR-DOMAIN/auth/health` should show `"otpiq": true`.
 
 ## Part 3: Point the app at your server
 

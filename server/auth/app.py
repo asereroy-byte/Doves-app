@@ -1,8 +1,8 @@
 """Doves phone sign-in service.
 
 1. The app sends a phone number:   POST /auth/phone/start  {"phone": "+9647501234567", "channel": "whatsapp"}
-2. This service makes a 6-digit code and sends it by WhatsApp (Meta WhatsApp Cloud API),
-   using an approved "authentication" message template with a Copy code button.
+2. This service makes a 6-digit code and sends it through OTPIQ (WhatsApp first, SMS
+   if that fails; or SMS only), or through Meta's WhatsApp Cloud API if OTPIQ isn't set.
 3. The app sends the code back:    POST /auth/phone/check  {"phone": "...", "code": "123456"}
 4. If it is right, this service returns a short-lived token. The app logs in to
    Synapse with it ("org.matrix.login.jwt"); Synapse creates the account the first time.
@@ -43,6 +43,9 @@ TEST_NUMBERS = dict(
     pair.split(":", 1) for pair in os.environ.get("TEST_NUMBERS", "").split(",") if ":" in pair
 )
 DATA_DIR = os.environ.get("DATA_DIR", ".")
+# OTPIQ (otpiq.com, Iraqi) sends the codes by WhatsApp with SMS backup, or by SMS only.
+OTPIQ_API_KEY = os.environ.get("OTPIQ_API_KEY", "")
+OTPIQ_SENDER_ID = os.environ.get("OTPIQ_SENDER_ID", "")  # optional, once approved by OTPIQ
 # Firebase sends SMS codes from the app. Put your Firebase project ID here to accept them.
 FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "")
 _firebase_keys = jwt.PyJWKClient(
@@ -161,6 +164,39 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def otpiq_configured() -> bool:
+    return bool(OTPIQ_API_KEY)
+
+
+async def send_otpiq(phone: str, code: str, channel: str) -> None:
+    """Send the code through OTPIQ: WhatsApp first then SMS, or SMS only."""
+    payload = {
+        "phoneNumber": phone.lstrip("+"),
+        "smsType": "verification",
+        "verificationCode": code,
+        "provider": "sms" if channel == "sms" else "whatsapp-sms",
+    }
+    if OTPIQ_SENDER_ID:
+        payload["senderId"] = OTPIQ_SENDER_ID
+    async with httpx.AsyncClient(timeout=20) as http:
+        res = await http.post(
+            "https://api.otpiq.com/api/sms",
+            json=payload,
+            headers={"Authorization": f"Bearer {OTPIQ_API_KEY}", "Accept": "application/json"},
+        )
+    if res.status_code >= 400:
+        try:
+            body = res.json()
+        except ValueError:
+            body = {}
+        log.warning("OTPIQ send failed: %s %s", res.status_code, body)
+        if res.status_code == 429:
+            raise HTTPException(429, "Too many codes are being sent right now. Please try again soon.")
+        if res.status_code == 400:
+            raise HTTPException(400, "That phone number doesn't look right.")
+        raise HTTPException(502, "Couldn't send the code right now. Please try again.")
+
+
 def whatsapp_configured() -> bool:
     return bool(WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID)
 
@@ -260,7 +296,12 @@ def firebase_sign_in(body: FirebaseBody, request: Request):
 
 @app.get("/auth/health")
 def health():
-    return {"ok": True, "whatsapp": whatsapp_configured(), "firebase_sms": bool(FIREBASE_PROJECT_ID)}
+    return {
+        "ok": True,
+        "otpiq": otpiq_configured(),
+        "whatsapp_meta": whatsapp_configured(),
+        "firebase_sms": bool(FIREBASE_PROJECT_ID),
+    }
 
 
 @app.post("/auth/phone/start")
@@ -274,6 +315,9 @@ async def start(body: StartBody, request: Request):
     rate_limit("start:" + phone_hash(phone), 1, 30)
     rate_limit("start:" + phone_hash(phone), 5, 3600)
     if phone in TEST_NUMBERS:
+        return {"ok": True, "channel": body.channel}
+    if otpiq_configured():
+        await send_otpiq(phone, new_code(phone), body.channel)
         return {"ok": True, "channel": body.channel}
     if body.channel == "sms":
         await send_sms(phone, "")

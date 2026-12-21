@@ -25,6 +25,16 @@ apt-get update -y
 apt-get install -y git curl openssl python3
 command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh
 
+# Small servers (under 3 GB RAM): add a swap file so the chat server has room to breathe.
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MB" -lt 3000 ] && ! swapon --show | grep -q .; then
+  log "Small server (${MEM_MB} MB RAM): adding 2 GB of swap"
+  fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  sysctl -w vm.swappiness=10 >/dev/null
+fi
+
 log "Getting the Doves code"
 if [ -d "$DIR/.git" ]; then git -C "$DIR" pull --ff-only; else git clone --depth 1 "$REPO" "$DIR"; fi
 cd "$DIR/server"
